@@ -11,6 +11,7 @@ import pytest
 
 from multiagent_coordinator_store import (
     OperationalContextConflictError,
+    evidence_fingerprint,
     get_decision_for_context,
     get_historical_decision_for_context,
     initialize,
@@ -19,6 +20,10 @@ from multiagent_coordinator_store import (
     stats,
 )
 from scripts import run_prospective_cycle as prospective_cycle
+
+
+VALID_QUANT_HASH = "1" * 64
+VALID_NEWS_HASH = "2" * 64
 
 
 def _model(model_id: str, symbol: str) -> dict[str, str]:
@@ -82,15 +87,71 @@ def _decision(
         "final_decision": final_decision,
         "policy_version": "conservative-context-v1",
         "reports": {
-            "quantitative": {"dataset": {"sha256": "prices-sha"}, "prediction": {"action": final_decision}},
-            "news": {"dataset": {"sha256": "news-sha"}, "news_considered": [{"news_id": evidence_variant}]},
-            "market": {"dataset": {"sha256": "prices-sha"}, "regime": {"label": evidence_variant}},
+            "quantitative": {"dataset": {"sha256": VALID_QUANT_HASH}, "prediction": {"action": final_decision}},
+            "news": {"dataset": {"sha256": VALID_NEWS_HASH}, "news_considered": [{"news_id": evidence_variant}]},
+            "market": {"dataset": {"sha256": VALID_QUANT_HASH}, "regime": {"label": evidence_variant}},
         },
         "temporal_alignment": {"valid": True, "observation_session": "2026-10-15"},
-        "data_hashes": {"quantitative": "prices-sha", "news": "news-sha", "market": "prices-sha"},
-        "dataset": {"dataset_id": "fixture", "sha256": "prices-sha"},
+        "data_hashes": {"quantitative": VALID_QUANT_HASH, "news": VALID_NEWS_HASH, "market": VALID_QUANT_HASH},
+        "dataset": {"dataset_id": "fixture", "sha256": VALID_QUANT_HASH},
         "coordination": {"final_decision": final_decision, "evidence_variant": evidence_variant},
     }
+
+
+def test_evidence_fingerprint_accepts_real_sha256_and_normalizes_case():
+    payload = _decision(decision_id=str(uuid4()))
+    payload["dataset"]["sha256"] = "A" * 64
+    payload["reports"]["quantitative"]["dataset"]["sha256"] = "B" * 64
+    payload["reports"]["news"]["dataset"]["sha256"] = "C" * 64
+    payload["reports"]["market"]["dataset"]["sha256"] = "D" * 64
+    payload["data_hashes"] = {
+        "quantitative": "B" * 64,
+        "news": "C" * 64,
+        "market": "D" * 64,
+    }
+
+    fingerprint, status = evidence_fingerprint(payload)
+
+    assert status == "verified"
+    assert fingerprint is not None
+    lower_payload = _decision(decision_id=str(uuid4()))
+    lower_payload["dataset"]["sha256"] = "a" * 64
+    lower_payload["reports"]["quantitative"]["dataset"]["sha256"] = "b" * 64
+    lower_payload["reports"]["news"]["dataset"]["sha256"] = "c" * 64
+    lower_payload["reports"]["market"]["dataset"]["sha256"] = "d" * 64
+    lower_payload["data_hashes"] = {
+        "quantitative": "b" * 64,
+        "news": "c" * 64,
+        "market": "d" * 64,
+    }
+    assert evidence_fingerprint(lower_payload) == (fingerprint, "verified")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (("dataset", "sha256"), ""),
+        (("dataset", "sha256"), "a" * 63),
+        (("dataset", "sha256"), "g" * 64),
+        (("data_hashes", "news"), "not-a-sha256"),
+        (("reports", "market", "dataset", "sha256"), "f" * 65),
+    ],
+)
+def test_evidence_fingerprint_rejects_empty_short_non_hex_and_malformed_hashes(field, value):
+    payload = _decision(decision_id=str(uuid4()))
+    target = payload
+    for key in field[:-1]:
+        target = target[key]
+    target[field[-1]] = value
+
+    assert evidence_fingerprint(payload) == (None, "unverifiable")
+
+
+def test_dataset_id_is_not_treated_as_a_sha256_hash():
+    payload = _decision(decision_id=str(uuid4()))
+    payload["dataset"] = {"dataset_id": "a" * 64}
+
+    assert evidence_fingerprint(payload) == (None, "unverifiable")
 
 
 def test_operational_context_is_idempotent_without_overwriting_history(tmp_path, monkeypatch):

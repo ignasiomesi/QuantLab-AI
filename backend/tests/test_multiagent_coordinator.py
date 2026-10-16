@@ -30,12 +30,16 @@ import multiagent_prospective as prospective_runner
 import multiagent_coordinator_service as coordinator_service
 
 
+FIXTURE_QUANT_HASH = "1" * 64
+FIXTURE_NEWS_HASH = "2" * 64
+
+
 def _dataset():
     return SimpleNamespace(
         metadata={
             "dataset_id": "fixture-coordinator",
             "dataset_version": "fixture-1",
-            "sha256": "fixture-sha",
+            "sha256": FIXTURE_QUANT_HASH,
             "provider": "fixture-only",
             "point_in_time_safe": False,
             "point_in_time_warning": "Fixture; no demuestra point-in-time.",
@@ -50,7 +54,7 @@ def _reports(*, news_label="POSITIVE", news_first="2026-01-05T20:00:00+00:00"):
             "agent_id": "quantitative-ml", "symbol": "AAPL",
             "decision_timestamp_utc": "2026-01-05T23:59:59+00:00",
             "observed_through": "2026-01-05", "abstained": False,
-            "dataset": {"sha256": "fixture-sha"},
+            "dataset": {"sha256": FIXTURE_QUANT_HASH},
             "prediction": {"action": "BUY", "probabilities": {"BUY": 0.8, "SELL": 0.1, "HOLD": 0.1}},
             "temporal_integrity": {"future_data_used": False, "features_observed_through": "2026-01-05"},
         },
@@ -59,14 +63,14 @@ def _reports(*, news_label="POSITIVE", news_first="2026-01-05T20:00:00+00:00"):
             "decision_timestamp_utc": "2026-01-05T23:59:59+00:00", "abstained": False,
             "sentiment": {"label": news_label},
             "news_considered": [{"news_id": "n1", "first_observed_at_utc": news_first, "published_at_utc": "2026-01-05T18:00:00+00:00"}],
-            "dataset": {"sha256": "news-sha"},
+            "dataset": {"sha256": FIXTURE_NEWS_HASH},
             "temporal_integrity": {"future_data_used": False},
         },
         "market": {
             "agent_id": "market-regime", "symbol": "AAPL",
             "decision_timestamp_utc": "2026-01-05T23:59:59+00:00", "observed_session": "2026-01-05", "abstained": False,
             "uncertainty": "LOW", "regime": {"label": "REGIME_0"},
-            "dataset": {"sha256": "fixture-sha"},
+            "dataset": {"sha256": FIXTURE_QUANT_HASH},
             "temporal_integrity": {"future_data_used": False, "features_observed_through": "2026-01-05"},
         },
     }

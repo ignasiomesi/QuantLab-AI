@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any, Iterator, Mapping
 from uuid import UUID
@@ -149,6 +150,20 @@ _VOLATILE_EVIDENCE_KEYS = {
     "cutoff_utc",
     "first_observed_through",
 }
+_SHA256_PATTERN = re.compile(r"[0-9a-fA-F]{64}\Z")
+
+
+def _sha256_reference(value: Any) -> str | None:
+    """Return a canonical SHA-256 reference or mark it unverifiable.
+
+    Dataset identifiers, model identifiers and arbitrary provenance labels are
+    deliberately not accepted here.  Only the fields whose schema name is
+    ``sha256`` may become verified evidence references.
+    """
+
+    if not isinstance(value, str) or _SHA256_PATTERN.fullmatch(value) is None:
+        return None
+    return value.lower()
 
 
 def _stable_evidence_projection(value: Any) -> Any:
@@ -177,30 +192,45 @@ def evidence_fingerprint(payload: Mapping[str, Any]) -> tuple[str | None, str]:
     dataset = payload.get("dataset")
     data_hashes = payload.get("data_hashes")
     missing = not isinstance(reports, Mapping) or not isinstance(alignment, Mapping)
-    if not isinstance(dataset, Mapping) or not str(dataset.get("sha256") or ""):
+    dataset_sha256 = _sha256_reference(dataset.get("sha256")) if isinstance(dataset, Mapping) else None
+    if dataset_sha256 is None:
         missing = True
     if not isinstance(data_hashes, Mapping):
         missing = True
+        normalized_data_hashes: dict[str, str] = {}
     else:
+        normalized_data_hashes = {}
         for name in ("quantitative", "news", "market"):
-            if not str(data_hashes.get(name) or ""):
+            reference = _sha256_reference(data_hashes.get(name))
+            if reference is None:
                 missing = True
+            else:
+                normalized_data_hashes[name] = reference
+    normalized_reports = _stable_evidence_projection(reports) if isinstance(reports, Mapping) else {}
     if isinstance(reports, Mapping):
         for name in ("quantitative", "news", "market"):
             report = reports.get(name)
             reference = report.get("dataset") if isinstance(report, Mapping) else None
-            if not isinstance(reference, Mapping) or not str(reference.get("sha256") or ""):
+            report_sha256 = _sha256_reference(reference.get("sha256")) if isinstance(reference, Mapping) else None
+            if report_sha256 is None:
                 missing = True
+            else:
+                normalized_reports[name]["dataset"]["sha256"] = report_sha256
     if missing:
         return None, "unverifiable"
+    normalized_dataset = _stable_evidence_projection(dataset)
+    normalized_dataset["sha256"] = dataset_sha256
+    normalized_data_hashes_projection = _stable_evidence_projection(data_hashes)
+    for name, reference in normalized_data_hashes.items():
+        normalized_data_hashes_projection[name] = reference
     projection = {
         "symbol": str(payload.get("symbol", "")).upper(),
         "target_session": str(payload.get("target_session", "")),
         "policy_version": str(payload.get("policy_version", "")),
-        "reports": _stable_evidence_projection(reports),
+        "reports": normalized_reports,
         "temporal_alignment": _stable_evidence_projection(alignment),
-        "data_hashes": _stable_evidence_projection(data_hashes),
-        "dataset": _stable_evidence_projection(dataset),
+        "data_hashes": normalized_data_hashes_projection,
+        "dataset": normalized_dataset,
         "coordination": _stable_evidence_projection(payload.get("coordination", {})),
     }
     return content_sha256(projection), "verified"
