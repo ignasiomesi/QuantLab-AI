@@ -1,0 +1,38 @@
+{
+  "fixture": true,
+  "fixture_note": "Respuesta sintética para pruebas del parser; no son cotizaciones reales.",
+  "data": [
+    {
+      "date": "2023-01-03",
+      "instrument_id": "fixture-aapl",
+      "symbol": "XNAS:AAPL",
+      "exchange_mic": "XNAS",
+      "currency_code": "USD",
+      "open": "100.000000",
+      "high": "102.000000",
+      "low": "99.000000",
+      "close": "101.000000",
+      "volume": "1000000",
+      "adjustment": "total_return",
+      "factor_set_version": 1
+    },
+    {
+      "date": "2023-01-04",
+      "instrument_id": "fixture-aapl",
+      "symbol": "XNAS:AAPL",
+      "exchange_mic": "XNAS",
+      "currency_code": "USD",
+      "open": "101.000000",
+      "high": "103.000000",
+      "low": "100.000000",
+      "close": "102.000000",
+      "volume": "1100000",
+      "adjustment": "total_return",
+      "factor_set_version": 1
+    }
+  ],
+  "meta": {
+    "timezone": "UTC",
+    "next_cursor": null
+  }
+}

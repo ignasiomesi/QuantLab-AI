@@ -1,0 +1,6 @@
+# Dependencias opcionales para ejecutar un artefacto FinBERT local en CPU.
+# No se instalan con requirements.txt ni descargan pesos automáticamente.
+transformers>=4.49,<5
+torch>=2.5,<3
+huggingface-hub>=0.26,<1
+safetensors>=0.4,<1
