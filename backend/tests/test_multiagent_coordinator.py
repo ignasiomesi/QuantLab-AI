@@ -18,6 +18,7 @@ from multiagent_coordinator_store import (
     CoordinationConflictError,
     get_decision,
     get_decision_for_context,
+    get_historical_decision_for_context,
     list_cycles,
     save_cycle,
     save_decision,
@@ -29,12 +30,16 @@ import multiagent_prospective as prospective_runner
 import multiagent_coordinator_service as coordinator_service
 
 
+FIXTURE_QUANT_HASH = "1" * 64
+FIXTURE_NEWS_HASH = "2" * 64
+
+
 def _dataset():
     return SimpleNamespace(
         metadata={
             "dataset_id": "fixture-coordinator",
             "dataset_version": "fixture-1",
-            "sha256": "fixture-sha",
+            "sha256": FIXTURE_QUANT_HASH,
             "provider": "fixture-only",
             "point_in_time_safe": False,
             "point_in_time_warning": "Fixture; no demuestra point-in-time.",
@@ -49,7 +54,7 @@ def _reports(*, news_label="POSITIVE", news_first="2026-01-05T20:00:00+00:00"):
             "agent_id": "quantitative-ml", "symbol": "AAPL",
             "decision_timestamp_utc": "2026-01-05T23:59:59+00:00",
             "observed_through": "2026-01-05", "abstained": False,
-            "dataset": {"sha256": "fixture-sha"},
+            "dataset": {"sha256": FIXTURE_QUANT_HASH},
             "prediction": {"action": "BUY", "probabilities": {"BUY": 0.8, "SELL": 0.1, "HOLD": 0.1}},
             "temporal_integrity": {"future_data_used": False, "features_observed_through": "2026-01-05"},
         },
@@ -58,14 +63,14 @@ def _reports(*, news_label="POSITIVE", news_first="2026-01-05T20:00:00+00:00"):
             "decision_timestamp_utc": "2026-01-05T23:59:59+00:00", "abstained": False,
             "sentiment": {"label": news_label},
             "news_considered": [{"news_id": "n1", "first_observed_at_utc": news_first, "published_at_utc": "2026-01-05T18:00:00+00:00"}],
-            "dataset": {"sha256": "news-sha"},
+            "dataset": {"sha256": FIXTURE_NEWS_HASH},
             "temporal_integrity": {"future_data_used": False},
         },
         "market": {
             "agent_id": "market-regime", "symbol": "AAPL",
             "decision_timestamp_utc": "2026-01-05T23:59:59+00:00", "observed_session": "2026-01-05", "abstained": False,
             "uncertainty": "LOW", "regime": {"label": "REGIME_0"},
-            "dataset": {"sha256": "fixture-sha"},
+            "dataset": {"sha256": FIXTURE_QUANT_HASH},
             "temporal_integrity": {"future_data_used": False, "features_observed_through": "2026-01-05"},
         },
     }
@@ -157,17 +162,23 @@ def test_logical_context_reuses_first_decision_without_deleting_history(tmp_path
         "decision_id": second_id, "symbol": "AAPL", "target_session": "2026-01-06",
         "status": "pending", "final_decision": "HOLD", "policy_version": "conservative-context-v1",
     })
-    reused = get_decision_for_context("AAPL", "2026-01-06", "conservative-context-v1")
-    assert reused["decision_id"] == first["decision_id"]
+    assert get_decision_for_context("AAPL", "2026-01-06", "conservative-context-v1") is None
+    historical = get_historical_decision_for_context("AAPL", "2026-01-06", "conservative-context-v1")
+    assert historical["decision_id"] == first["decision_id"]
     assert stats()["decisions"] == 2
 
 
-def test_coordinated_analysis_does_not_create_second_context_decision(tmp_path, monkeypatch):
+def test_coordinated_analysis_does_not_adopt_historical_context_as_operational(tmp_path, monkeypatch):
     monkeypatch.setenv("QUANTLAB_COORDINATOR_DB", str(tmp_path / "multiagent.sqlite3"))
     monkeypatch.setattr(coordinator_service, "load_temporal_dataset", lambda: _dataset())
     monkeypatch.setattr(coordinator_service, "prospective_context", lambda _dataset, observation_date=None: SimpleNamespace(
         observation_date=date(2026, 1, 5), target_date=date(2026, 1, 6)
     ))
+    reports = _reports()
+    monkeypatch.setattr(coordinator_service, "build_quantitative_report", lambda **_kwargs: reports["quantitative"])
+    monkeypatch.setattr(coordinator_service, "build_news_report", lambda **_kwargs: reports["news"])
+    monkeypatch.setattr(coordinator_service, "build_market_report", lambda **_kwargs: reports["market"])
+    monkeypatch.setattr(coordinator_service, "save_analysis", lambda _report: None)
     existing_id = str(uuid4())
     save_decision({
         "decision_id": existing_id, "symbol": "AAPL", "target_session": "2026-01-06",
@@ -177,8 +188,17 @@ def test_coordinated_analysis_does_not_create_second_context_decision(tmp_path, 
         symbol="AAPL", observation_date="2026-01-05", target_session="2026-01-06",
         cutoff_utc="2026-01-05T23:59:00+00:00",
     )
-    assert result["decision_id"] == existing_id
-    assert stats()["decisions"] == 1
+    assert result["decision_id"] != existing_id
+    assert result["persisted_new"] is True
+    assert stats()["decisions"] == 2
+
+    repeated = coordinator_service.run_coordinated_analysis(
+        symbol="AAPL", observation_date="2026-01-05", target_session="2026-01-06",
+        cutoff_utc="2026-01-05T23:59:00+00:00",
+    )
+    assert repeated["decision_id"] == result["decision_id"]
+    assert repeated["idempotent_recovered"] is True
+    assert stats()["decisions"] == 2
 
 
 def test_temporal_alignment_rejects_dataset_mismatch():

@@ -22,11 +22,9 @@ from multiagent_coordinator import (
 )
 from multiagent_coordinator_store import (
     cycle_stats,
-    get_decision,
-    get_decision_for_context,
     list_cycles,
     list_decisions,
-    save_decision,
+    save_operational_decision,
     stats,
 )
 from prospective import prospective_context
@@ -88,9 +86,6 @@ def run_coordinated_analysis(
     context = prospective_context(dataset, observation_date=observed)
     if target != context.target_date:
         raise ValueError("La sesión objetivo no coincide con la próxima sesión prospectiva validada.")
-    existing_context = get_decision_for_context(normalized, target.isoformat(), policy_version)
-    if existing_context is not None:
-        return existing_context
     cutoff = _cutoff(cutoff_utc, observed)
     if cutoff.date() < observed:
         raise ValueError("El corte temporal no puede ser anterior a la sesión observada.")
@@ -138,9 +133,6 @@ def run_coordinated_analysis(
         alignment=alignment,
         coordination=coordination,
     )
-    existing = get_decision(decision_id)
-    if existing is not None:
-        return existing
     payload = {
         "decision_id": decision_id,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -185,8 +177,11 @@ def run_coordinated_analysis(
             "La comparación con Agent 1 queda pendiente de observaciones prospectivas confirmadas.",
         ],
     }
-    saved, _ = save_decision(payload)
-    return saved
+    saved, inserted = save_operational_decision(payload)
+    result = dict(saved)
+    result["persisted_new"] = inserted
+    result["idempotent_recovered"] = not inserted
+    return result
 
 
 def run_for_symbols(**kwargs: Any) -> dict[str, Any]:
