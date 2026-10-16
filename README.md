@@ -350,7 +350,7 @@ continúa siendo manual y versionada mediante `scripts/import_ohlc_point_in_time
 El ciclo completo diario se ejecuta manualmente con:
 
 ```powershell
-cd C:\Users\ignac\Desktop\QuantLab-AI\backend
+cd .\backend
 .\.venv\Scripts\python.exe scripts\run_prospective_cycle.py
 ```
 

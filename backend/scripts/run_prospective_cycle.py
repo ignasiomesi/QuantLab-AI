@@ -22,7 +22,7 @@ from pathlib import Path
 import subprocess
 import sys
 from time import perf_counter, sleep
-from typing import Iterator
+from typing import Any, Iterator
 from uuid import uuid4
 
 import joblib
@@ -36,6 +36,7 @@ from main import AgentForecastRequest, agent_forecast  # noqa: E402
 from market_calendar import is_nyse_session  # noqa: E402
 from ml_agent import available_models, load_model  # noqa: E402
 from ml_evaluation_store import forecast_metrics, save_cycle  # noqa: E402
+from ml_memory import get_manual_model_selection, list_model_versions  # noqa: E402
 from prospective import current_new_york_datetime, evaluate_pending_forecasts  # noqa: E402
 from scripts.import_ohlc_point_in_time import download_raw_bars  # noqa: E402
 from ml_store import artifact_path  # noqa: E402
@@ -47,6 +48,87 @@ LOCK_PATH = ROOT / "data" / "prospective-cycle.lock"
 LOG_PATH = ROOT / "data" / "prospective-cycle.log"
 IMPORTER = ROOT / "scripts" / "import_ohlc_point_in_time.py"
 SYMBOLS = ("AAPL", "MSFT", "NVDA")
+
+
+def _operational_models(
+    models: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Return only one explicitly canonical model per operational symbol.
+
+    ``available_models`` remains the research inventory.  The scheduled
+    runner uses the independent model registry and manual selections to avoid
+    turning an alternative artifact into a live prospective forecast.  If a
+    symbol is ambiguous or its manual selection is invalid, execution is
+    blocked for that symbol rather than choosing an implicit winner.
+    """
+
+    inventory = list(models if models is not None else available_models())
+    by_id = {str(item.get("model_id")): item for item in inventory if item.get("model_id")}
+    registry = list_model_versions(role="CHAMPION", limit=500)
+    active_by_symbol: dict[str, list[dict[str, Any]]] = {symbol: [] for symbol in SYMBOLS}
+    for record in registry:
+        symbol = str(record.get("symbol", "")).upper()
+        if symbol in active_by_symbol and str(record.get("lifecycle")) == "ACTIVE":
+            active_by_symbol[symbol].append(record)
+
+    selected_ids: set[str] = set()
+    skipped_ids: set[str] = set()
+    selected: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    decisions_by_symbol: dict[str, tuple[str, str | None]] = {}
+    for symbol in SYMBOLS:
+        candidates = active_by_symbol[symbol]
+        manual = get_manual_model_selection(symbol)
+        if manual:
+            manual_id = str(manual.get("model_id") or "")
+            chosen = next((item for item in candidates if str(item.get("model_id")) == manual_id), None)
+            reason = "invalid_manual_selection" if chosen is None else None
+        elif len(candidates) == 1:
+            chosen = candidates[0]
+            reason = None
+        else:
+            chosen = None
+            reason = "missing_active_champion" if not candidates else "ambiguous_active_champions"
+        decisions_by_symbol[symbol] = (reason or "", str(chosen.get("model_id")) if chosen else None)
+        if chosen is None:
+            for item in inventory:
+                if str(item.get("symbol", "")).upper() == symbol:
+                    skipped.append({
+                        "symbol": symbol,
+                        "model_id": str(item.get("model_id", "")),
+                        "reason": reason or "canonical_model_not_selected",
+                        "reason_code": "canonical_model_blocked",
+                    })
+                    skipped_ids.add(str(item.get("model_id", "")))
+            continue
+        model_id = str(chosen.get("model_id"))
+        if model_id not in by_id:
+            skipped.append({
+                "symbol": symbol,
+                "model_id": model_id,
+                "reason": "El Champion canónico no tiene metadatos de artefacto disponibles.",
+                "reason_code": "canonical_artifact_missing",
+            })
+            skipped_ids.add(model_id)
+            continue
+        selected_ids.add(model_id)
+        selected.append({**dict(by_id[model_id]), **dict(chosen)})
+
+    for item in inventory:
+        model_id = str(item.get("model_id", ""))
+        if not model_id or model_id in selected_ids or model_id in skipped_ids:
+            continue
+        symbol = str(item.get("symbol", "")).upper()
+        if symbol not in active_by_symbol:
+            continue
+        reason, chosen_id = decisions_by_symbol[symbol]
+        skipped.append({
+            "symbol": symbol,
+            "model_id": model_id,
+            "reason": "No es el modelo Champion canónico de operación." if chosen_id else (reason or "canonical_model_not_selected"),
+            "reason_code": "non_canonical_operational_model" if chosen_id else "canonical_model_blocked",
+        })
+    return selected, skipped
 
 
 def _model_compatibility(model_record: dict[str, object], dataset) -> dict[str, object]:
@@ -249,8 +331,8 @@ def _legacy_main() -> None:
         dataset = load_temporal_dataset()
         evaluation = evaluate_pending_forecasts(dataset)
         generated: list[dict[str, object]] = []
-        skipped: list[dict[str, str]] = []
-        for model in available_models():
+        operational_models, skipped = _operational_models()
+        for model in operational_models:
             compatibility = _model_compatibility(model, dataset)
             if not compatibility.get("compatible"):
                 skipped.append({"symbol": str(model.get("symbol", "")), "reason": str(compatibility.get("reason", "modelo no compatible; no se reentrena automáticamente"))})
@@ -328,9 +410,9 @@ def main() -> dict[str, object]:
                     result["evaluated"] = len(evaluation["evaluated"])
                     result["waiting"] = len(evaluation["waiting"])
                     generated: list[dict[str, object]] = []
-                    skipped: list[dict[str, str]] = []
+                    operational_models, skipped = _operational_models()
                     errors: list[str] = []
-                    for model in available_models():
+                    for model in operational_models:
                         compatibility = _model_compatibility(model, dataset)
                         if not compatibility.get("compatible"):
                             skipped.append({

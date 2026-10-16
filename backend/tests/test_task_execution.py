@@ -44,6 +44,63 @@ def test_success_is_confirmed_and_cycle_id_is_recovered(tmp_path, monkeypatch):
     assert record["duration_ms"] is not None
 
 
+def test_virtual_task_recovers_outer_portfolio_cycle_and_keeps_subcycle_ids(tmp_path, monkeypatch):
+    runs, _ = _isolated_paths(tmp_path, monkeypatch)
+    code = (
+        'import json; '
+        'print(json.dumps({"cycle_id":"quantitative-cycle","generated":[],"provider":{}})); '
+        'print(json.dumps({"cycle_id":"portfolio-cycle","mode":"PAPER_ONLY",'
+        '"portfolios":{},"result":{}}))'
+    )
+    outcome = run_command(
+        _python(code),
+        task_name="QuantLabAI-VirtualPortfolioCycle",
+        mode="PAPER_ONLY",
+        root=runs,
+        logs=tmp_path / "logs",
+    )
+
+    assert outcome.cycle_id == "portfolio-cycle"
+    assert outcome.subcycle_ids == ("quantitative-cycle",)
+    record = list_runs(task_name="QuantLabAI-VirtualPortfolioCycle", root=runs)[0]
+    assert record["cycle_id"] == "portfolio-cycle"
+    assert record["subcycle_ids"] == ["quantitative-cycle"]
+
+
+def test_known_task_does_not_promote_malformed_nested_cycle_id(tmp_path, monkeypatch):
+    runs, _ = _isolated_paths(tmp_path, monkeypatch)
+    outcome = run_command(
+        _python('import json; print(json.dumps({"cycle_id":"incomplete-cycle","result":{}}))'),
+        task_name="QuantLabAI-VirtualPortfolioCycle",
+        mode="PAPER_ONLY",
+        root=runs,
+        logs=tmp_path / "logs",
+    )
+
+    assert outcome.cycle_id is None
+    assert outcome.subcycle_ids == ("incomplete-cycle",)
+
+
+def test_prospective_task_selects_its_complete_main_cycle(tmp_path, monkeypatch):
+    runs, _ = _isolated_paths(tmp_path, monkeypatch)
+    code = (
+        'import json; '
+        'print(json.dumps({"cycle_id":"prospective-main","status":"completed",'
+        '"generated":[],"provider":{"subcycle":{"cycle_id":"prospective-subcycle"}},'
+        '"evaluated":0,"waiting":0}))'
+    )
+    outcome = run_command(
+        _python(code),
+        task_name="QuantLabAI-ProspectiveCycle",
+        mode="SIMULATION_ONLY",
+        root=runs,
+        logs=tmp_path / "logs",
+    )
+
+    assert outcome.cycle_id == "prospective-main"
+    assert outcome.subcycle_ids == ("prospective-subcycle",)
+
+
 def test_failure_preserves_exit_code_and_sanitizes_secret_logs(tmp_path, monkeypatch):
     runs, logs = _isolated_paths(tmp_path, monkeypatch)
     env = os.environ.copy()

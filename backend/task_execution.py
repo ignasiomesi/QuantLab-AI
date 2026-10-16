@@ -209,6 +209,7 @@ def start_run(
         "exit_code_hex": None,
         "error": None,
         "cycle_id": None,
+        "subcycle_ids": [],
         "completion_confirmed": False,
         "command": [redact_text(item, secrets=_secret_values()) for item in command],
         "stdout_path": str(stdout_path),
@@ -251,6 +252,7 @@ def finish_run(
     status: str,
     exit_code: int | None,
     cycle_id: str | None = None,
+    subcycle_ids: Sequence[str] = (),
     error: object | None = None,
     log_truncated: bool = False,
     root: Path | None = None,
@@ -270,6 +272,7 @@ def finish_run(
             "exit_code_hex": exit_code_hex(exit_code),
             "error": redact_text(error, secrets=_secret_values()) if error else None,
             "cycle_id": cycle_id,
+            "subcycle_ids": list(subcycle_ids),
             "completion_confirmed": True,
             "log_truncated": bool(log_truncated),
         },
@@ -374,12 +377,122 @@ class _CappedLog:
                 handle.flush()
 
 
-def _cycle_id_from_output(chunks: Sequence[str]) -> str | None:
-    for chunk in reversed(chunks):
-        match = re.search(r'"cycle_id"\s*:\s*"([^"]+)"', chunk)
-        if match:
-            return match.group(1)
-    return None
+def _json_documents(chunks: Sequence[str]) -> list[dict[str, Any]]:
+    """Decode complete JSON objects from concatenated child output.
+
+    Scheduled wrappers can emit more than one JSON document (for example a
+    quantitative subcycle followed by the virtual-portfolio cycle).  Output
+    arrives in arbitrary chunks, so inspecting each chunk independently can
+    select an incomplete or unrelated ``cycle_id``.  Non-JSON log text is
+    skipped without making up a cycle identifier.
+    """
+
+    text = "".join(chunks)
+    decoder = json.JSONDecoder()
+    documents: list[dict[str, Any]] = []
+    cursor = 0
+    while cursor < len(text):
+        opening = text.find("{", cursor)
+        if opening < 0:
+            break
+        try:
+            value, end = decoder.raw_decode(text, opening)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            cursor = opening + 1
+            continue
+        if isinstance(value, dict):
+            documents.append(value)
+        cursor = max(end, opening + 1)
+    return documents
+
+
+def _nested_cycle_ids(value: object) -> list[str]:
+    """Return cycle identifiers in a JSON document in traversal order."""
+
+    found: list[str] = []
+    if isinstance(value, dict):
+        candidate = value.get("cycle_id")
+        if isinstance(candidate, str) and candidate.strip():
+            found.append(candidate.strip())
+        for child in value.values():
+            found.extend(_nested_cycle_ids(child))
+    elif isinstance(value, list):
+        for child in value:
+            found.extend(_nested_cycle_ids(child))
+    return found
+
+
+def _is_main_cycle_document(document: Mapping[str, Any], *, task_name: str | None, mode: str | None) -> bool:
+    """Identify the outer cycle document for a known scheduled target."""
+
+    task = (task_name or "").lower()
+    execution_mode = (mode or "").upper()
+    virtual_target = "virtualportfoliocycle" in task or execution_mode == "PAPER_ONLY"
+    prospective_target = "prospectivecycle" in task or execution_mode == "SIMULATION_ONLY"
+    if virtual_target:
+        return (
+            isinstance(document.get("cycle_id"), str)
+            and isinstance(document.get("portfolios"), dict)
+            and isinstance(document.get("result"), dict)
+            and document.get("mode") in {"PAPER_ONLY", "DRY_RUN"}
+        )
+    if prospective_target:
+        return (
+            isinstance(document.get("cycle_id"), str)
+            and "generated" in document
+            and ("provider" in document or "evaluated" in document or "waiting" in document)
+        )
+    return False
+
+
+def _cycle_ids_from_output(
+    chunks: Sequence[str],
+    *,
+    task_name: str | None = None,
+    mode: str | None = None,
+) -> tuple[str | None, tuple[str, ...]]:
+    documents = _json_documents(chunks)
+    all_ids: list[str] = []
+    for document in documents:
+        all_ids.extend(_nested_cycle_ids(document))
+
+    def unique(values: Iterable[str]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(value for value in values if value))
+
+    # A generic child process may legitimately be run with SIMULATION_ONLY or
+    # PAPER_ONLY in tests/tools, so strict malformed-output handling is tied to
+    # the known Scheduler task name.  The mode still helps classify its main
+    # document when a real task name is supplied.
+    known_target = "virtualportfoliocycle" in (task_name or "").lower() or "prospectivecycle" in (task_name or "").lower()
+    main_candidates = unique(
+        str(document["cycle_id"])
+        for document in documents
+        if _is_main_cycle_document(document, task_name=task_name, mode=mode)
+    )
+    if main_candidates:
+        main_id = main_candidates[0] if len(main_candidates) == 1 else None
+    elif known_target:
+        # A known task with malformed, incomplete, or ambiguous output must
+        # not inherit a nested cycle id as if it were the main cycle.
+        main_id = None
+    else:
+        # Backward-compatible fallback for generic one-document test/tools.
+        top_level_ids = unique(
+            str(document["cycle_id"])
+            for document in documents
+            if isinstance(document.get("cycle_id"), str) and document.get("cycle_id")
+        )
+        main_id = top_level_ids[0] if len(top_level_ids) == 1 else None
+    return main_id, tuple(value for value in unique(all_ids) if value != main_id)
+
+
+def _cycle_id_from_output(
+    chunks: Sequence[str],
+    *,
+    task_name: str | None = None,
+    mode: str | None = None,
+) -> str | None:
+    return _cycle_ids_from_output(chunks, task_name=task_name, mode=mode)[0]
 
 
 @dataclass(frozen=True)
@@ -391,6 +504,7 @@ class CommandOutcome:
     cycle_id: str | None
     duration_ms: float | None
     completion_confirmed: bool
+    subcycle_ids: tuple[str, ...] = ()
 
 
 def run_command(
@@ -453,13 +567,18 @@ def run_command(
             status = "interrupted" if exit_code in INTERRUPTION_CODES else ("completed" if exit_code == 0 else "failed")
         stdout_thread.join(timeout=10)
         stderr_thread.join(timeout=10)
-        cycle_id = _cycle_id_from_output(output_chunks)
+        cycle_id, subcycle_ids = _cycle_ids_from_output(
+            output_chunks,
+            task_name=task_name,
+            mode=mode,
+        )
         error = "\n".join(error_chunks[-3:]).strip() if status != "completed" else None
         finish_run(
             handle,
             status=status,
             exit_code=exit_code,
             cycle_id=cycle_id,
+            subcycle_ids=subcycle_ids,
             error=error,
             log_truncated=stdout_log.truncated or stderr_log.truncated,
             root=root,
@@ -473,6 +592,7 @@ def run_command(
             cycle_id=cycle_id,
             duration_ms=latest.get("duration_ms"),
             completion_confirmed=True,
+            subcycle_ids=subcycle_ids,
         )
     except KeyboardInterrupt:
         finish_run(handle, status="interrupted", exit_code=None, error="KeyboardInterrupt", root=root)

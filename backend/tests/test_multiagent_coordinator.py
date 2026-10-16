@@ -18,6 +18,7 @@ from multiagent_coordinator_store import (
     CoordinationConflictError,
     get_decision,
     get_decision_for_context,
+    get_historical_decision_for_context,
     list_cycles,
     save_cycle,
     save_decision,
@@ -157,17 +158,23 @@ def test_logical_context_reuses_first_decision_without_deleting_history(tmp_path
         "decision_id": second_id, "symbol": "AAPL", "target_session": "2026-01-06",
         "status": "pending", "final_decision": "HOLD", "policy_version": "conservative-context-v1",
     })
-    reused = get_decision_for_context("AAPL", "2026-01-06", "conservative-context-v1")
-    assert reused["decision_id"] == first["decision_id"]
+    assert get_decision_for_context("AAPL", "2026-01-06", "conservative-context-v1") is None
+    historical = get_historical_decision_for_context("AAPL", "2026-01-06", "conservative-context-v1")
+    assert historical["decision_id"] == first["decision_id"]
     assert stats()["decisions"] == 2
 
 
-def test_coordinated_analysis_does_not_create_second_context_decision(tmp_path, monkeypatch):
+def test_coordinated_analysis_does_not_adopt_historical_context_as_operational(tmp_path, monkeypatch):
     monkeypatch.setenv("QUANTLAB_COORDINATOR_DB", str(tmp_path / "multiagent.sqlite3"))
     monkeypatch.setattr(coordinator_service, "load_temporal_dataset", lambda: _dataset())
     monkeypatch.setattr(coordinator_service, "prospective_context", lambda _dataset, observation_date=None: SimpleNamespace(
         observation_date=date(2026, 1, 5), target_date=date(2026, 1, 6)
     ))
+    reports = _reports()
+    monkeypatch.setattr(coordinator_service, "build_quantitative_report", lambda **_kwargs: reports["quantitative"])
+    monkeypatch.setattr(coordinator_service, "build_news_report", lambda **_kwargs: reports["news"])
+    monkeypatch.setattr(coordinator_service, "build_market_report", lambda **_kwargs: reports["market"])
+    monkeypatch.setattr(coordinator_service, "save_analysis", lambda _report: None)
     existing_id = str(uuid4())
     save_decision({
         "decision_id": existing_id, "symbol": "AAPL", "target_session": "2026-01-06",
@@ -177,8 +184,17 @@ def test_coordinated_analysis_does_not_create_second_context_decision(tmp_path, 
         symbol="AAPL", observation_date="2026-01-05", target_session="2026-01-06",
         cutoff_utc="2026-01-05T23:59:00+00:00",
     )
-    assert result["decision_id"] == existing_id
-    assert stats()["decisions"] == 1
+    assert result["decision_id"] != existing_id
+    assert result["persisted_new"] is True
+    assert stats()["decisions"] == 2
+
+    repeated = coordinator_service.run_coordinated_analysis(
+        symbol="AAPL", observation_date="2026-01-05", target_session="2026-01-06",
+        cutoff_utc="2026-01-05T23:59:00+00:00",
+    )
+    assert repeated["decision_id"] == result["decision_id"]
+    assert repeated["idempotent_recovered"] is True
+    assert stats()["decisions"] == 2
 
 
 def test_temporal_alignment_rejects_dataset_mismatch():

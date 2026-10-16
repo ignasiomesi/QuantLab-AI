@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+from types import SimpleNamespace
 
 import lab_store
 import main
@@ -32,6 +33,10 @@ def test_lab_api_catalog_compare_and_persistence(tmp_path, monkeypatch):
 
 def test_agent_api_is_virtual_and_separate_from_lab_store(tmp_path, monkeypatch):
     monkeypatch.setenv("QUANTLAB_ML_EVALUATIONS_DB", str(tmp_path / "ml-evaluations.sqlite3"))
+    # This catalog endpoint only needs a dataset object when the model carries
+    # compatibility metadata.  Keep the test reproducible in a clean worktree
+    # without copying the operational historical dataset.
+    monkeypatch.setattr(main, "load_temporal_dataset", lambda: SimpleNamespace(metadata={}, rows=[]))
     metadata = {"model_id": "model-fixture-1", "symbol": "AAPL", "model_version": "logistic-regression-v1"}
     agent_result = {
         "mode": "PAPER_ONLY",
