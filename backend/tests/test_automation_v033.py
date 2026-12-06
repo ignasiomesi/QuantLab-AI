@@ -153,3 +153,37 @@ def test_api_automation_endpoint_is_read_only_and_paper_only(tmp_path, monkeypat
     result = main.agent_automation()
     assert result["configured"] is False
     assert result["mode"] == "PAPER_ONLY"
+
+
+def test_latest_confirmed_date_after_close_on_nyse_session():
+    now_et = SimpleNamespace(date=lambda: date(2026, 11, 25), time=lambda: time(17, 30))
+    assert cycle._latest_confirmed_date(now_et, date(2026, 11, 17)) == date(2026, 11, 25)
+
+
+def test_latest_confirmed_date_before_close_returns_previous_nyse_session():
+    # 2026-11-27 is the Friday after Thanksgiving (2026-11-26 is a NYSE holiday).
+    now_et = SimpleNamespace(date=lambda: date(2026, 11, 27), time=lambda: time(15, 2))
+    assert cycle._latest_confirmed_date(now_et, date(2026, 11, 17)) == date(2026, 11, 25)
+
+
+def test_latest_confirmed_date_on_weekend_and_holiday_returns_previous_nyse_session():
+    sunday_et = SimpleNamespace(date=lambda: date(2026, 12, 6), time=lambda: time(18, 19))
+    assert cycle._latest_confirmed_date(sunday_et, date(2026, 11, 17)) == date(2026, 12, 4)
+
+    thanksgiving_et = SimpleNamespace(date=lambda: date(2026, 11, 26), time=lambda: time(19, 30))
+    assert cycle._latest_confirmed_date(thanksgiving_et, date(2026, 11, 17)) == date(2026, 11, 25)
+
+
+def test_probe_provider_complete_before_close_accepts_previous_confirmed_session(monkeypatch):
+    monkeypatch.setenv("OHLC_API_KEY", "fixture-key")
+    monkeypatch.setenv("QUANTLAB_PROVIDER_RETRIES", "1")
+    rows = [{"date": "2026-11-17"}, {"date": "2026-11-25"}]
+    monkeypatch.setattr(cycle, "download_raw_bars", lambda _symbol, *_args: rows)
+    result = cycle.probe_provider_complete(
+        date(2026, 11, 17),
+        SimpleNamespace(date=lambda: date(2026, 11, 27), time=lambda: time(15, 2)),
+    )
+    assert result["confirmed_limit"] == "2026-11-25"
+    assert result["provider_latest_date"] == "2026-11-25"
+    assert result["provider_ready"] is True
+    assert result["new_session_available"] is True

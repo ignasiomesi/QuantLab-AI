@@ -13,7 +13,7 @@ models or connects to a broker.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import logging
 import msvcrt
@@ -230,7 +230,10 @@ def _latest_confirmed_date(now_local, dataset_last: date) -> date:
     today = now_local.date()
     if is_nyse_session(today) and now_local.time() >= time(17, 0):
         return today
-    return dataset_last if dataset_last < today else dataset_last
+    previous = today - timedelta(days=1)
+    while not is_nyse_session(previous):
+        previous -= timedelta(days=1)
+    return previous
 
 
 def probe_provider(dataset_last: date, now_local) -> dict[str, object]:
