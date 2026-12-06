@@ -39,6 +39,7 @@ from virtual_portfolio_store import (
 from virtual_portfolios import (
     autonomous_decision_candidates,
     canonical_model_audit,
+    evaluate_position_risk_exits,
     get_portfolio_details,
     initialize_portfolios,
     queue_decisions,
@@ -174,8 +175,10 @@ def _portfolio_state(portfolio_id: str, latest_session: str, cutoff: datetime, m
                 cutoff_utc=cutoff,
                 audit=model_audit,
             )
+            risk_exits = evaluate_position_risk_exits(portfolio_id, latest_session=latest_session, dry_run=True)
             result["blocked"] = candidates["blocked"]
-            result["would_queue"] = len(candidates["eligible"])
+            result["would_queue"] = len(candidates["eligible"]) + len(risk_exits.get("triggered", []))
+            result["risk_exit_triggers"] = risk_exits.get("triggered", [])
             result["metrics"] = before.get("metrics", {})
             result["latest_session"] = before.get("latest_session")
             result["reason"] = "dry_run_no_ledger_mutation"
@@ -199,6 +202,10 @@ def _portfolio_state(portfolio_id: str, latest_session: str, cutoff: datetime, m
             result["decision_ids"] = ids
             result["orders_created"] = len(queued.get("orders", []))
             result["orders_skipped"] = sum(1 for item in queued.get("orders", []) if item.get("status") == "skipped")
+        risk_exits = evaluate_position_risk_exits(portfolio_id, latest_session=latest_session, dry_run=False)
+        if risk_exits.get("orders"):
+            result["orders_created"] += len(risk_exits["orders"])
+            result["risk_exit_orders"] = [item["order_id"] for item in risk_exits["orders"]]
         # A second settlement is intentionally safe: newly enqueued targets
         # are future sessions, while any already-confirmed pending order is
         # handled exactly once by the ledger's unique order/operation keys.

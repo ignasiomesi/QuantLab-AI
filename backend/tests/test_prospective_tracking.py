@@ -143,8 +143,8 @@ def test_api_forecast_keeps_model_prediction_separate_from_risk_decision(tmp_pat
     monkeypatch.setattr(main, "load_temporal_dataset", lambda: dataset)
     monkeypatch.setattr(main, "predict", lambda model, features: {
         "action": "SELL",
-        "probabilities": {"BUY": 0.1, "SELL": 0.8, "HOLD": 0.1},
-        "confidence": 0.8,
+        "probabilities": {"BUY": 0.3, "SELL": 0.4, "HOLD": 0.3},
+        "confidence": 0.4,
         "explanation": [],
     })
     monkeypatch.setattr(
@@ -160,6 +160,18 @@ def test_api_forecast_keeps_model_prediction_separate_from_risk_decision(tmp_pat
     assert result["risk_abstained"] is True
     assert result["status"] == "pending"
     assert result["actual_label"] is None
+
+    monkeypatch.setattr(main, "predict", lambda model, features: {
+        "action": "SELL",
+        "probabilities": {"BUY": 0.1, "SELL": 0.8, "HOLD": 0.1},
+        "confidence": 0.8,
+        "explanation": [],
+    })
+    approved = main.agent_forecast(main.AgentForecastRequest(model_id="fixture-model-high-conf"))
+    assert approved["original_prediction"] == "SELL"
+    assert approved["risk_action"] == "SELL"
+    assert approved["decision_action"] == "SELL"
+    assert approved["risk_abstained"] is False
 
 
 def test_provider_status_never_exposes_api_key(tmp_path, monkeypatch):

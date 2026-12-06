@@ -232,7 +232,7 @@ class CoordinatorRequest(BaseModel):
     cutoff_utc: str | None = None
     model_id: str | None = None
     cash: Decimal = Field(default=Decimal("15.00"), ge=0, le=100000000)
-    held_quantity: Decimal = Field(default=Decimal("0"), ge=0, le=100000000)
+    held_quantity: Decimal | None = Field(default=None, ge=0, le=100000000)
     fee: Decimal = Field(default=Decimal("0.02"), ge=0, le=100000000)
     news_max_age_hours: int = Field(default=48, ge=1, le=7200)
     policy_version: Literal["conservative-context-v1", "partial-context-v1"] = "conservative-context-v1"
@@ -1344,7 +1344,7 @@ def agent_forecast(payload: AgentForecastRequest):
             predicted_action=prediction["action"],
             probabilities=prediction["probabilities"],
             cash=START_CASH,
-            held_quantity=Decimal("0"),
+            held_quantity=None,
             fee=LAB_FEE,
         )
         result = {

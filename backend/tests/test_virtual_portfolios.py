@@ -176,3 +176,43 @@ def test_stale_snapshot_rejects_order_without_touching_cash(isolated_portfolios)
     assert order["rejection_code"] == "stale_market_data"
     assert result["metrics"]["cash"] == pytest.approx(15.0)
     assert not list_operations("ml-only")
+
+
+def test_position_risk_exit_triggers_stop_loss_without_lookahead(isolated_portfolios):
+    _activate_and_make_decisions_eligible("ml-only")
+    # Latest confirmed close for AAPL in fixture is 14 (2026-01-05); average_cost 15.0 -> -6.67% <= -5% stop_loss.
+    with connection(immediate=True) as con:
+        con.execute(
+            "INSERT INTO virtual_positions(portfolio_id, symbol, quantity, cost_basis, dividends_received, updated_at_utc) "
+            "VALUES ('ml-only', 'AAPL', '0.30', '4.50', '0', '2026-01-02T00:00:00+00:00')"
+        )
+    first = portfolios.evaluate_position_risk_exits("ml-only", latest_session="2026-01-05")
+    second = portfolios.evaluate_position_risk_exits("ml-only", latest_session="2026-01-05")
+    assert len(first["orders"]) == 1
+    order = first["orders"][0]
+    assert order["decision_source"] == "risk_exit_policy"
+    assert order["action"] == "SELL"
+    assert order["status"] == "pending"
+    assert order["observation_session"] == "2026-01-05"
+    assert order["target_session"] == "2026-01-06"
+    assert order["risk"]["trigger"] == "stop_loss"
+    assert second["orders"] == []
+
+
+def test_position_risk_exit_triggers_take_profit_without_lookahead(isolated_portfolios):
+    _activate_and_make_decisions_eligible("ml-only")
+    # Latest confirmed close for AAPL in fixture is 14 (2026-01-05); average_cost 12.0 -> +16.67% >= +10% take_profit.
+    with connection(immediate=True) as con:
+        con.execute(
+            "INSERT INTO virtual_positions(portfolio_id, symbol, quantity, cost_basis, dividends_received, updated_at_utc) "
+            "VALUES ('ml-only', 'AAPL', '0.30', '3.60', '0', '2026-01-02T00:00:00+00:00')"
+        )
+    result = portfolios.evaluate_position_risk_exits("ml-only", latest_session="2026-01-05")
+    assert len(result["orders"]) == 1
+    order = result["orders"][0]
+    assert order["decision_source"] == "risk_exit_policy"
+    assert order["action"] == "SELL"
+    assert order["status"] == "pending"
+    assert order["observation_session"] == "2026-01-05"
+    assert order["target_session"] == "2026-01-06"
+    assert order["risk"]["trigger"] == "take_profit"

@@ -68,7 +68,7 @@ def run_coordinated_analysis(
     cutoff_utc: str | datetime | None = None,
     model_id: str | None = None,
     cash: Decimal = Decimal("15.00"),
-    held_quantity: Decimal = Decimal("0"),
+    held_quantity: Decimal | None = None,
     fee: Decimal = Decimal("0.02"),
     news_max_age_hours: int = 48,
     policy_version: str = COORDINATION_POLICY_VERSION,
@@ -78,7 +78,7 @@ def run_coordinated_analysis(
         raise ValueError(f"Política de coordinación no soportada: {policy_version}.")
     if normalized not in {"AAPL", "MSFT", "NVDA"}:
         raise ValueError("El coordinador sólo admite AAPL, MSFT y NVDA.")
-    if cash < 0 or held_quantity < 0 or fee < 0:
+    if cash < 0 or (held_quantity is not None and held_quantity < 0) or fee < 0:
         raise ValueError("El contexto virtual no puede contener valores negativos.")
     dataset = load_temporal_dataset()
     observed = _observation_date(dataset, observation_date)

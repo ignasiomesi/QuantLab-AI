@@ -78,29 +78,36 @@ def _class_counts(samples: Sequence[FeatureSample]) -> dict[str, int]:
     return {label: counts.get(label, 0) for label in ("BUY", "SELL", "HOLD")}
 
 
-def train_model(
+def fit_model_in_memory(
     *,
     symbol: str,
+    dataset: Any | None = None,
     buy_threshold: float = DEFAULT_BUY_THRESHOLD,
     sell_threshold: float = DEFAULT_SELL_THRESHOLD,
     c_value: float = DEFAULT_C,
-) -> dict[str, Any]:
-    """Train and persist a model using only the development period."""
+    class_weight: str | Mapping[str, float] | None = None,
+    training_window_sessions: int | None = None,
+) -> tuple[dict[str, Any], Pipeline]:
+    """Fit a logistic regression model strictly inside the development period without persisting."""
 
     if not 0.0001 <= c_value <= 100:
         raise ValueError("c_value debe estar entre 0.0001 y 100.")
     if symbol not in {"AAPL", "MSFT", "NVDA"}:
         raise ValueError("El agente ML solo admite AAPL, MSFT y NVDA en v0.3.3.")
+    if training_window_sessions is not None and training_window_sessions < 30:
+        raise ValueError("training_window_sessions debe ser al menos 30 sesiones.")
 
-    dataset = load_temporal_dataset()
+    loaded = dataset if dataset is not None else load_temporal_dataset()
     samples = build_feature_samples(
-        dataset,
+        loaded,
         symbol,
         buy_threshold=buy_threshold,
         sell_threshold=sell_threshold,
     )
-    periods = _period_lookup(dataset.rows)
+    periods = _period_lookup(loaded.rows)
     training_samples, purged_rows = _purged_training_samples(samples, periods["development"])
+    if training_window_sessions is not None and len(training_samples) > training_window_sessions:
+        training_samples = training_samples[-training_window_sessions:]
     validation_samples = _samples_for_period(samples, periods["validation"])
     test_samples = _samples_for_period(samples, periods["test"])
     if len(training_samples) < 30:
@@ -112,26 +119,38 @@ def train_model(
     matrix, targets = _matrix(training_samples)
     model = Pipeline([
         ("scaler", StandardScaler()),
-        ("classifier", LogisticRegression(C=c_value, max_iter=DEFAULT_MAX_ITER, random_state=RANDOM_STATE)),
+        ("classifier", LogisticRegression(C=c_value, max_iter=DEFAULT_MAX_ITER, random_state=RANDOM_STATE, class_weight=class_weight)),
     ])
     model.fit(matrix, targets)
     model_id = str(uuid4())
     now = datetime.now(timezone.utc).isoformat()
+    hyperparameters: dict[str, Any] = {"C": c_value, "max_iter": DEFAULT_MAX_ITER}
+    if class_weight is not None:
+        hyperparameters["class_weight"] = class_weight
+    training_info: dict[str, Any] = {
+        "rows": len(training_samples),
+        "class_counts": _class_counts(training_samples),
+        "purged_rows": purged_rows,
+    }
+    if training_window_sessions is not None:
+        training_info["training_window_sessions"] = training_window_sessions
+        training_info["window_start_date"] = training_samples[0].date
+        training_info["window_end_date"] = training_samples[-1].date
     metadata: dict[str, Any] = {
         "model_id": model_id,
         "model_version": MODEL_VERSION,
         "model_type": "sklearn.linear_model.LogisticRegression",
         "dataset": TEMPORAL_DATASET_KEY,
-        "dataset_id": dataset.metadata["dataset_id"],
-        "dataset_sha256": dataset.metadata["sha256"],
-        "provider": dataset.metadata["provider"],
-        "point_in_time_safe": dataset.metadata["point_in_time_safe"],
-        "point_in_time_status": dataset.metadata["point_in_time_status"],
-        "point_in_time_warning": dataset.metadata["point_in_time_warning"],
+        "dataset_id": loaded.metadata["dataset_id"],
+        "dataset_sha256": loaded.metadata["sha256"],
+        "provider": loaded.metadata["provider"],
+        "point_in_time_safe": loaded.metadata["point_in_time_safe"],
+        "point_in_time_status": loaded.metadata["point_in_time_status"],
+        "point_in_time_warning": loaded.metadata["point_in_time_warning"],
         "symbol": symbol,
         "trained_at_utc": now,
         "random_state": RANDOM_STATE,
-        "hyperparameters": {"C": c_value, "max_iter": DEFAULT_MAX_ITER},
+        "hyperparameters": hyperparameters,
         "feature_schema": feature_schema(),
         "target": {
             "horizon_sessions": 1,
@@ -147,11 +166,7 @@ def train_model(
             }
             for key, value in periods.items()
         },
-        "training": {
-            "rows": len(training_samples),
-            "class_counts": _class_counts(training_samples),
-            "purged_rows": purged_rows,
-        },
+        "training": training_info,
         "validation": _metrics(model, validation_samples),
         "test": {
             **_metrics(model, test_samples),
@@ -160,6 +175,26 @@ def train_model(
         "confidence_calibrated": False,
         "artifacts": {"model": "model.joblib", "metadata": "metadata.json"},
     }
+    return metadata, model
+
+
+def train_model(
+    *,
+    symbol: str,
+    buy_threshold: float = DEFAULT_BUY_THRESHOLD,
+    sell_threshold: float = DEFAULT_SELL_THRESHOLD,
+    c_value: float = DEFAULT_C,
+) -> dict[str, Any]:
+    """Train and persist a model using only the development period."""
+
+    dataset = load_temporal_dataset()
+    metadata, model = fit_model_in_memory(
+        symbol=symbol,
+        dataset=dataset,
+        buy_threshold=buy_threshold,
+        sell_threshold=sell_threshold,
+        c_value=c_value,
+    )
     training_evidence = supervised_training_evidence(dataset, metadata)
     metadata["compatibility"] = {
         "schema": COMPATIBILITY_SCHEMA_VERSION,
@@ -167,8 +202,8 @@ def train_model(
         "training_sample_fingerprint": training_evidence["sample_fingerprint"],
         "training_cutoff": training_evidence["end_date"],
     }
-    save_artifact(model_id, {"model": model, "feature_names": list(FEATURE_NAMES)}, joblib.dump)
-    save_metadata(model_id, metadata)
+    save_artifact(str(metadata["model_id"]), {"model": model, "feature_names": list(FEATURE_NAMES)}, joblib.dump)
+    save_metadata(str(metadata["model_id"]), metadata)
     return metadata
 
 

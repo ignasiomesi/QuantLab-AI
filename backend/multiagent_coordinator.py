@@ -403,7 +403,7 @@ def align_temporal_context(
 
 
 def _risk(
-    *, action: str, probabilities: Mapping[str, Any] | None, cash: Decimal, held_quantity: Decimal, fee: Decimal
+    *, action: str, probabilities: Mapping[str, Any] | None, cash: Decimal, held_quantity: Decimal | None, fee: Decimal
 ) -> dict[str, Any]:
     probabilities = probabilities or {"BUY": 0.0, "SELL": 0.0, "HOLD": 1.0}
     result = apply_risk_policy(
@@ -422,7 +422,7 @@ def coordinate_reports(
     reports: Mapping[str, Mapping[str, Any]],
     alignment: Mapping[str, Any],
     cash: Decimal = Decimal("15.00"),
-    held_quantity: Decimal = Decimal("0"),
+    held_quantity: Decimal | None = None,
     fee: Decimal = Decimal("0.02"),
     policy_version: str = COORDINATION_POLICY_VERSION,
 ) -> dict[str, Any]:
@@ -529,7 +529,7 @@ def coordinate_reports_partial(
     reports: Mapping[str, Mapping[str, Any]],
     alignment: Mapping[str, Any],
     cash: Decimal = Decimal("15.00"),
-    held_quantity: Decimal = Decimal("0"),
+    held_quantity: Decimal | None = None,
     fee: Decimal = Decimal("0.02"),
 ) -> dict[str, Any]:
     """Experimental partial-context policy.

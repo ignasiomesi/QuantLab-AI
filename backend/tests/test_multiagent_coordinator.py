@@ -124,6 +124,10 @@ def test_risk_policy_keeps_sell_without_position_as_hold():
     assert result["final_decision"] == "HOLD"
     assert "posición" in result["explanation"][-1]
 
+    agnostic = coordinate_reports(symbol="AAPL", reports=reports, alignment=_alignment(reports))
+    assert agnostic["proposed_action"] == "SELL"
+    assert agnostic["final_decision"] == "SELL"
+
 
 def test_decision_id_is_reproducible_and_store_is_append_only(tmp_path, monkeypatch):
     monkeypatch.setenv("QUANTLAB_COORDINATOR_DB", str(tmp_path / "multiagent.sqlite3"))

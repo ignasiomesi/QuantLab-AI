@@ -17,7 +17,7 @@ from accounting import AccountingIntegrityError, calculate_accounting
 from ml_evaluation_store import list_forecasts
 from ml_memory import get_manual_model_selection, list_model_versions
 from multiagent_coordinator_store import list_decisions
-from market_calendar import is_nyse_session
+from market_calendar import is_nyse_session, next_nyse_session
 from temporal_data import load_temporal_dataset
 from virtual_portfolio_store import (
     connection,
@@ -41,6 +41,8 @@ INITIAL_CASH = Decimal("15.00")
 DEFAULT_FEE = Decimal("0.02")
 DEFAULT_SLIPPAGE = Decimal("0.0005")
 DEFAULT_MAX_ASSET_FRACTION = Decimal("0.35")
+DEFAULT_STOP_LOSS_PCT = Decimal("0.05")
+DEFAULT_TAKE_PROFIT_PCT = Decimal("0.10")
 
 PORTFOLIO_DEFINITIONS: tuple[dict[str, str], ...] = (
     {
@@ -235,6 +237,8 @@ def _config_for(definition: Mapping[str, str], models: Mapping[str, Mapping[str,
             "slippage_rate": str(DEFAULT_SLIPPAGE),
             "price_basis": "raw close de la sesión objetivo, con slippage aplicado una sola vez",
             "fractional_shares": True,
+            "stop_loss_pct": str(DEFAULT_STOP_LOSS_PCT),
+            "take_profit_pct": str(DEFAULT_TAKE_PROFIT_PCT),
         },
         "activation_policy": "No se convierten decisiones anteriores a activated_at_utc.",
     }
@@ -389,6 +393,7 @@ def autonomous_decision_candidates(
             str(row["idempotency_key"])
             for row in con.execute("SELECT idempotency_key FROM virtual_orders WHERE portfolio_id = ?", (portfolio_id,)).fetchall()
         }
+        open_positions = _positions_map(con, portfolio_id)
     eligible: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
     for record in records.values():
@@ -442,6 +447,11 @@ def autonomous_decision_candidates(
         if executable and str(record_model) != str(model_state.get("model_id")):
             blocked.append({"decision_id": identifier, "symbol": symbol, "reason": "model_not_canonical"})
             continue
+        if action == "SELL":
+            held = open_positions.get(symbol, {}).get("quantity", ZERO)
+            if held <= ZERO:
+                blocked.append({"decision_id": identifier, "symbol": symbol, "reason": "no_open_position_for_sell"})
+                continue
         eligible.append({
             "decision_id": identifier,
             "symbol": symbol,
@@ -584,6 +594,170 @@ def queue_decisions(portfolio_id: str, decision_ids: Iterable[str]) -> dict[str,
             _append_order_event(con, order_id=order_id, portfolio_id=portfolio_id, event_type="queued" if status == "pending" else status, reason=rejection_reason, payload=order_record)
             queued.append(order_record)
     return {"mode": "PAPER_ONLY", "portfolio_id": portfolio_id, "orders": queued, "stats": stats()}
+
+
+def _risk_exit_thresholds(portfolio: Mapping[str, Any]) -> tuple[Decimal | None, Decimal | None]:
+    config = portfolio.get("configuration") or {}
+    execution_policy = config.get("execution_policy") if isinstance(config, Mapping) else {}
+    if not isinstance(execution_policy, Mapping):
+        execution_policy = {}
+
+    def _resolve(key: str, default: Decimal) -> Decimal | None:
+        if key not in execution_policy:
+            return default
+        raw = execution_policy.get(key)
+        if raw is None or raw == "":
+            return None
+        value = _decimal(raw)
+        return value if value > ZERO else None
+
+    return _resolve("stop_loss_pct", DEFAULT_STOP_LOSS_PCT), _resolve("take_profit_pct", DEFAULT_TAKE_PROFIT_PCT)
+
+
+def evaluate_position_risk_exits(
+    portfolio_id: str,
+    *,
+    latest_session: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Evaluate confirmed EOD closes against position average_cost for stop-loss / take-profit.
+
+    Orders are scheduled for ``next_nyse_session(observed_session)`` to strictly
+    prevent look-ahead bias, with ``decision_source = 'risk_exit_policy'``.
+    """
+
+    initialize()
+    portfolio = get_portfolio(portfolio_id)
+    if portfolio is None:
+        raise VirtualPortfolioError("Cartera no encontrada.")
+    if portfolio["status"] != "ACTIVE":
+        return {"mode": "PAPER_ONLY", "portfolio_id": portfolio_id, "orders": [], "triggered": []}
+    stop_loss_pct, take_profit_pct = _risk_exit_thresholds(portfolio)
+    if stop_loss_pct is None and take_profit_pct is None:
+        return {"mode": "PAPER_ONLY", "portfolio_id": portfolio_id, "orders": [], "triggered": []}
+    dataset = load_temporal_dataset()
+    latest, _ = _latest_prices(dataset)
+    observed = latest_session or latest
+    if _parse_date(observed) > _parse_date(latest):
+        raise VirtualPortfolioError("No se puede evaluar protección de riesgo sobre una sesión futura no confirmada.")
+    if bool(dataset.metadata.get("stale")):
+        return {"mode": "PAPER_ONLY", "portfolio_id": portfolio_id, "orders": [], "triggered": [], "skipped_reason": "stale_market_data"}
+    prices = _dataset_prices(dataset, observed)
+    target = next_nyse_session(_parse_date(observed)).isoformat()
+    triggered: list[dict[str, Any]] = []
+    created_orders: list[dict[str, Any]] = []
+
+    with connection(immediate=not dry_run) as con:
+        positions = _positions_map(con, portfolio_id)
+        for symbol, position in sorted(positions.items()):
+            quantity = position["quantity"]
+            cost_basis = position["cost_basis"]
+            if quantity <= ZERO or cost_basis <= ZERO or symbol not in prices:
+                continue
+            average_cost = cost_basis / quantity
+            close_price = prices[symbol]
+            return_pct = (close_price - average_cost) / average_cost
+            trigger: str | None = None
+            if stop_loss_pct is not None and return_pct <= -stop_loss_pct:
+                trigger = "stop_loss"
+            elif take_profit_pct is not None and return_pct >= take_profit_pct:
+                trigger = "take_profit"
+            if trigger is None:
+                continue
+
+            decision_id = f"risk-exit:{trigger}:{symbol}:{observed}"
+            key = f"{portfolio_id}:{decision_id}:{target}"
+            existing = con.execute(
+                "SELECT * FROM virtual_orders WHERE idempotency_key = ? OR (portfolio_id = ? AND symbol = ? AND action = 'SELL' AND target_session = ? AND status = 'pending')",
+                (key, portfolio_id, symbol, target),
+            ).fetchone()
+            summary = {
+                "trigger": trigger,
+                "decision_id": decision_id,
+                "symbol": symbol,
+                "observation_session": observed,
+                "target_session": target,
+                "average_cost": str(_money(average_cost)),
+                "close_price": str(close_price),
+                "return_pct": str(return_pct.quantize(Decimal("0.000001"))),
+                "stop_loss_pct": str(stop_loss_pct) if stop_loss_pct is not None else None,
+                "take_profit_pct": str(take_profit_pct) if take_profit_pct is not None else None,
+            }
+            if existing:
+                continue
+            triggered.append(summary)
+            if dry_run:
+                continue
+
+            order_id = str(uuid4())
+            now = datetime.now(timezone.utc).isoformat()
+            payload = {
+                **summary,
+                "decision_source": "risk_exit_policy",
+                "policy_version": portfolio["policy_version"],
+                "action": "SELL",
+                "created_at_utc": now,
+                "dataset_id": dataset.metadata.get("dataset_id"),
+                "dataset_sha256": dataset.metadata.get("sha256"),
+            }
+            risk_payload = {
+                "status": "approved",
+                "policy_version": "virtual-execution-risk-v1",
+                "trigger": trigger,
+                "stop_loss_pct": summary["stop_loss_pct"],
+                "take_profit_pct": summary["take_profit_pct"],
+                "return_pct": summary["return_pct"],
+            }
+            order_record = {
+                "order_id": order_id,
+                "portfolio_id": portfolio_id,
+                "decision_id": decision_id,
+                "decision_source": "risk_exit_policy",
+                "symbol": symbol,
+                "action": "SELL",
+                "observation_session": observed,
+                "target_session": target,
+                "created_at_utc": now,
+                "status": "pending",
+                "rejection_code": None,
+                "rejection_reason": None,
+                "fee": str(portfolio["fee"]),
+                "slippage_cost": "0",
+                "risk": risk_payload,
+                "decision": payload,
+                "idempotency_key": key,
+            }
+            content_hash = digest({k: v for k, v in order_record.items() if k not in {"created_at_utc", "order_id"}})
+            con.execute(
+                """INSERT INTO virtual_orders(
+                    order_id, portfolio_id, decision_id, decision_source, symbol, action,
+                    observation_session, target_session, created_at_utc, status,
+                    rejection_code, rejection_reason, reference_price, execution_price,
+                    quantity, fee, slippage_cost, cash_delta, position_delta,
+                    model_id, model_version, dataset_id, dataset_sha256, risk_json,
+                    decision_json, idempotency_key, content_sha256
+                ) VALUES (?, ?, ?, 'risk_exit_policy', ?, 'SELL', ?, ?, ?, 'pending', NULL, NULL, NULL, NULL, NULL, ?, '0', NULL, NULL, NULL, 'risk-exit-v1', ?, ?, ?, ?, ?, ?)""",
+                (
+                    order_id, portfolio_id, decision_id, symbol, observed, target, now,
+                    str(portfolio["fee"]), dataset.metadata.get("dataset_id"), dataset.metadata.get("sha256"),
+                    json.dumps(risk_payload, sort_keys=True), json.dumps(payload, sort_keys=True), key, content_hash,
+                ),
+            )
+            reason_text = (
+                f"Stop-loss activado ({summary['return_pct']} <= -{summary['stop_loss_pct']})."
+                if trigger == "stop_loss"
+                else f"Take-profit activado ({summary['return_pct']} >= +{summary['take_profit_pct']})."
+            )
+            _append_order_event(con, order_id=order_id, portfolio_id=portfolio_id, event_type="queued", reason=reason_text, payload=order_record)
+            created_orders.append(order_record)
+
+    return {
+        "mode": "PAPER_ONLY",
+        "portfolio_id": portfolio_id,
+        "orders": created_orders,
+        "triggered": triggered,
+        "stats": stats(),
+    }
 
 
 def _positions_map(con: Any, portfolio_id: str) -> dict[str, dict[str, Decimal]]:

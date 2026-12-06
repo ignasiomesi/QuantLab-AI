@@ -107,6 +107,23 @@ def test_risk_policy_blocks_invalid_virtual_orders():
     assert low_confidence.action == "HOLD"
     assert short_attempt.action == "HOLD"
 
+    position_agnostic_sell = apply_risk_policy(
+        predicted_action="SELL",
+        probabilities={"BUY": 0.1, "SELL": 0.6, "HOLD": 0.3},
+        cash=Decimal("15"),
+        held_quantity=None,
+        fee=Decimal("0.02"),
+    )
+    low_conf_agnostic_sell = apply_risk_policy(
+        predicted_action="SELL",
+        probabilities={"BUY": 0.3, "SELL": 0.4, "HOLD": 0.3},
+        cash=Decimal("15"),
+        held_quantity=None,
+        fee=Decimal("0.02"),
+    )
+    assert position_agnostic_sell.action == "SELL"
+    assert low_conf_agnostic_sell.action == "HOLD"
+
 
 def test_features_reject_missing_market_observation():
     dataset = ml_fixture()

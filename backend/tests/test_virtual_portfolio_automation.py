@@ -143,3 +143,32 @@ def test_cycle_lock_rejects_concurrent_execution(isolated):
         with pytest.raises(RuntimeError, match="otra ejecución"):
             with automation.process_lock():
                 pass
+
+
+def test_sell_signal_is_blocked_without_position_and_queued_with_open_position(isolated, monkeypatch):
+    sell_forecast = _forecast("prospective-sell", action="SELL")
+    monkeypatch.setattr(portfolios, "list_forecasts", lambda limit=1000: [sell_forecast])
+
+    without_pos = portfolios.autonomous_decision_candidates(
+        "ml-only",
+        latest_session="2026-01-05",
+        cutoff_utc=datetime(2026, 1, 5, 22, tzinfo=timezone.utc),
+    )
+    assert without_pos["eligible"] == []
+    assert without_pos["blocked"] == [{"decision_id": "prospective-sell", "symbol": "AAPL", "reason": "no_open_position_for_sell"}]
+
+    with connection(immediate=True) as con:
+        con.execute(
+            "INSERT INTO virtual_positions(portfolio_id, symbol, quantity, cost_basis, dividends_received, updated_at_utc) VALUES ('ml-only', 'AAPL', '0.25', '3.75', '0', '2026-01-05T00:00:00+00:00')"
+        )
+
+    with_pos = portfolios.autonomous_decision_candidates(
+        "ml-only",
+        latest_session="2026-01-05",
+        cutoff_utc=datetime(2026, 1, 5, 22, tzinfo=timezone.utc),
+    )
+    assert [item["decision_id"] for item in with_pos["eligible"]] == ["prospective-sell"]
+    assert with_pos["blocked"] == []
+    queued = portfolios.queue_decisions("ml-only", ["prospective-sell"])
+    assert queued["orders"][0]["action"] == "SELL"
+    assert queued["orders"][0]["status"] == "pending"
