@@ -97,6 +97,11 @@ def _parse_datetime(value: object) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _is_decision_before_activation(created_at_utc: datetime, activated_at_utc: object) -> bool:
+    """Return True when a decision is not strictly after portfolio activation."""
+    return created_at_utc <= _parse_datetime(activated_at_utc)
+
+
 def canonical_model_map() -> dict[str, dict[str, Any]]:
     """Select one active Champion per symbol using an explicit registry rule.
 
@@ -405,7 +410,8 @@ def autonomous_decision_candidates(
         except (TypeError, ValueError, VirtualPortfolioError):
             blocked.append({"decision_id": identifier, "symbol": symbol, "reason": "invalid_temporal_metadata"})
             continue
-        if created <= _parse_datetime(str(portfolio.get("activated_at_utc"))):
+        activated = portfolio.get("activated_at_utc")
+        if activated and _is_decision_before_activation(created, activated):
             blocked.append({"decision_id": identifier, "symbol": symbol, "reason": "decision_before_activation"})
             continue
         if created > cutoff:
@@ -530,7 +536,7 @@ def queue_decisions(portfolio_id: str, decision_ids: Iterable[str]) -> dict[str,
             rejection_code = None
             rejection_reason = None
             activated = portfolio.get("activated_at_utc")
-            if activated and _parse_datetime(_decision_created_at(record)) < _parse_datetime(activated):
+            if activated and _is_decision_before_activation(_parse_datetime(_decision_created_at(record)), activated):
                 status = "rejected"
                 rejection_code = "decision_before_activation"
                 rejection_reason = "La decisión fue creada antes de la activación manual de la cartera."

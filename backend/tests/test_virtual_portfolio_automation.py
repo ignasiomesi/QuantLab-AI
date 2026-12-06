@@ -100,6 +100,28 @@ def test_pre_activation_decision_is_never_queued(isolated, monkeypatch):
     assert list_orders("ml-only") == []
 
 
+def test_activation_boundary_is_consistent_between_autonomous_and_queue(isolated, monkeypatch):
+    at_activation = _forecast("at-activation-buy", created="2026-01-01T00:00:00+00:00")
+    after_activation = _forecast("after-activation-buy", created="2026-01-01T00:00:01+00:00")
+    monkeypatch.setattr(portfolios, "list_forecasts", lambda limit=1000: [at_activation, after_activation])
+
+    candidates = portfolios.autonomous_decision_candidates(
+        "ml-only",
+        latest_session="2026-01-05",
+        cutoff_utc=datetime(2026, 1, 5, 22, tzinfo=timezone.utc),
+    )
+    assert [item["decision_id"] for item in candidates["blocked"]] == ["at-activation-buy"]
+    assert candidates["blocked"][0]["reason"] == "decision_before_activation"
+    assert [item["decision_id"] for item in candidates["eligible"]] == ["after-activation-buy"]
+
+    queued = portfolios.queue_decisions("ml-only", ["at-activation-buy", "after-activation-buy"])
+    by_decision = {order["decision_id"]: order for order in queued["orders"]}
+    assert by_decision["at-activation-buy"]["status"] == "rejected"
+    assert by_decision["at-activation-buy"]["rejection_code"] == "decision_before_activation"
+    assert by_decision["after-activation-buy"]["status"] == "pending"
+    assert by_decision["after-activation-buy"]["rejection_code"] is None
+
+
 def test_paused_portfolio_does_not_create_orders(isolated):
     portfolios.pause_portfolio("ml-only")
     result = automation.run_virtual_portfolio_cycle(run_upstream_cycles=False, mode="PAPER_ONLY")

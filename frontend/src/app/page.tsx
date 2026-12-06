@@ -44,6 +44,32 @@ type LabMetrics = Metrics & { trade_count: number; number_of_trades: number; vol
 type LabTrade = { id: number; date: string; symbol: string; side: "BUY" | "SELL"; quantity: number; price: number; fee: number; reason: string };
 type LabResult = { experiment_id: string; mode: "PAPER_ONLY"; dataset: string; data_source: string; provenance: LabDataset; symbol: string; strategy: string; strategy_name: string; strategy_version: string; strategy_description: string; parameters: Record<string, number>; start_date: string; end_date: string; evaluation_period?: string | null; initial_cash: number; fee: number; slippage_pct: number; metrics: LabMetrics; history: Snapshot[]; trades: LabTrade[]; decisions: Array<{ id: number; date: string; action: string; reason: string; observed_through: string }>; corporate_actions?: Array<{ id: string; action_type: string; ex_date: string; pay_date?: string | null }>; };
 type LabConfig = { dataset: LabDataset["key"]; symbol: string; strategy: LabStrategy["key"]; period: "all" | EvaluationPeriod["key"]; start_date: string; end_date: string; initial_cash: number; params: Record<string, number> };
+type VirtualOperationRecord = {
+  operation_id: string;
+  portfolio_id: string;
+  portfolio_name: string;
+  session: string;
+  symbol: string;
+  side: "BUY" | "SELL" | "HOLD";
+  quantity: number | null;
+  execution_price: number | null;
+  fee: number | null;
+  slippage_cost: number | null;
+};
+type PerformanceCenterPortfolio = {
+  portfolio_id: string;
+  display_name: string;
+  operations?: Array<{
+    operation_id: string;
+    session: string;
+    symbol: string;
+    side: string;
+    quantity: number | null;
+    execution_price: number | null;
+    fee: number | null;
+    slippage_cost: number | null;
+  }>;
+};
 
 const API = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const usd = (n: number, decimals = 2) => new Intl.NumberFormat("es-CL", { style: "currency", currency: "USD", minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(n);
@@ -161,6 +187,10 @@ export default function Dashboard() {
   const [labComparison, setLabComparison] = useState<LabResult[]>([]);
   const [labBusy, setLabBusy] = useState(false);
   const [labConfig, setLabConfig] = useState<LabConfig>({ dataset: "SYNTHETIC", symbol: "NUBE", strategy: "moving_average", period: "all", start_date: "", end_date: "", initial_cash: 15, params: { short_window: 5, long_window: 18, buy_threshold_pct: 1.4, sell_threshold_pct: -1.2 } });
+  const [virtualOps, setVirtualOps] = useState<VirtualOperationRecord[]>([]);
+  const [virtualOpsLoading, setVirtualOpsLoading] = useState(false);
+  const [virtualOpsError, setVirtualOpsError] = useState("");
+  const [portfolioFilter, setPortfolioFilter] = useState<"ALL" | "ML_ONLY" | "MULTIAGENT_PARTIAL" | "MULTIAGENT_STRICT">("ALL");
   const busyRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -234,8 +264,48 @@ export default function Dashboard() {
     }
   }, [labBusy, labConfig]);
 
+  const loadVirtualOps = useCallback(async () => {
+    setVirtualOpsLoading(true);
+    try {
+      const response = await fetch(`${API}/api/performance/center`, { cache: "no-store" });
+      if (!response.ok) throw new Error("No se pudieron cargar las operaciones de las carteras virtuales.");
+      const body = await response.json() as { portfolios?: PerformanceCenterPortfolio[] };
+      const flattened: VirtualOperationRecord[] = (body.portfolios || []).flatMap((portfolio) =>
+        (portfolio.operations || []).map((op) => {
+          const upperSide = String(op.side || "HOLD").toUpperCase();
+          const side: "BUY" | "SELL" | "HOLD" = upperSide === "BUY" || upperSide === "SELL" ? upperSide : "HOLD";
+          return {
+            operation_id: op.operation_id,
+            portfolio_id: portfolio.portfolio_id,
+            portfolio_name: portfolio.display_name,
+            session: op.session,
+            symbol: op.symbol,
+            side,
+            quantity: op.quantity,
+            execution_price: op.execution_price,
+            fee: op.fee,
+            slippage_cost: op.slippage_cost,
+          };
+        }),
+      );
+      flattened.sort((a, b) =>
+        b.session.localeCompare(a.session)
+        || a.portfolio_name.localeCompare(b.portfolio_name)
+        || a.symbol.localeCompare(b.symbol)
+        || a.operation_id.localeCompare(b.operation_id),
+      );
+      setVirtualOps(flattened);
+      setVirtualOpsError("");
+    } catch (cause) {
+      setVirtualOpsError(cause instanceof Error ? cause.message : "No se pudieron cargar las operaciones virtuales.");
+    } finally {
+      setVirtualOpsLoading(false);
+    }
+  }, []);
+
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { if (tab === "lab" && !labCatalog) void loadLabCatalog(); }, [tab, labCatalog, loadLabCatalog]);
+  useEffect(() => { if (tab === "trades") void loadVirtualOps(); }, [tab, loadVirtualOps]);
   useEffect(() => {
     if (!auto) return;
     const timer = window.setInterval(() => { void act("step"); }, 2000);
@@ -262,13 +332,13 @@ export default function Dashboard() {
         </nav>
         <div className="sidebar-bottom">
           <div className="demo-card"><FlaskConical size={19}/><strong>Entorno seguro</strong><span>Capital 100 % virtual. No hay conexión a cuentas ni plataformas de inversión.</span></div>
-          <div className="version"><span className="status-dot"/> Motor local · v0.8.1</div>
+          <div className="version"><span className="status-dot"/> Motor local · v0.8.2</div>
         </div>
       </aside>
       <main className="main-area">
         <header className="topbar"><div className="breadcrumbs">Workspace <span>/</span> <b>{tab === "dashboard" ? "Dashboard" : tab === "trades" ? "Operaciones" : tab === "lab" ? "Laboratorio" : tab === "agents" ? "Agentes de IA" : tab === "news" ? "Observatorio de noticias" : tab === "market" ? "Agente de mercado" : tab === "coordinator" ? "Centro Multiagente" : tab === "portfolios" ? "Centro de carteras" : tab === "performance" ? "Rendimiento" : "Metodología"}</b></div><div className="top-meta"><span className="small-badge"><span className="status-dot"/> PAPER TRADING</span><span className="avatar">AI</span></div></header>
         <div className="main-content">
-          <div className="page-head"><div><div className="eyebrow"><span className="eyebrow-line"/> QUANTLAB AI · EXPERIMENTO 001</div><h1>{tab === "dashboard" ? "Centro de operaciones" : tab === "trades" ? "Registro de operaciones" : tab === "lab" ? "Laboratorio de Estrategias" : tab === "agents" ? "Agentes de IA" : tab === "news" ? "Observatorio de noticias" : tab === "market" ? "Agente de mercado" : tab === "coordinator" ? "Centro Multiagente" : tab === "portfolios" ? "Centro de carteras virtuales" : tab === "performance" ? "Centro de rendimiento" : "Cómo decide el motor"}</h1><p>{tab === "lab" ? "Backtesting reproducible con capital virtual · estrategias transparentes, sin IA entrenada." : tab === "agents" ? "Modelos locales, validación cronológica y simulaciones exclusivamente virtuales." : tab === "news" ? "Fuentes oficiales, trazabilidad temporal y análisis textual experimental." : tab === "market" ? "Condiciones estadísticas del universo observado, sin predicción de precios ni órdenes." : tab === "coordinator" ? "Alineación temporal y política conservadora de tres agentes, sin ejecutar operaciones." : tab === "portfolios" ? "Tres carteras separadas, persistentes y auditables, exclusivamente con capital virtual." : tab === "performance" ? "Métricas reproducibles desde los ledgers virtuales, evaluaciones prospectivas y backtests existentes." : `Simulación autónoma con $15 virtuales · ${data?.data_source === "HISTORICAL_CSV" ? "Precios históricos reales importados (no cotizaciones en vivo)." : "Datos sintéticos, no cotizaciones reales."}`}</p></div><span className="date-chip"><Clock3 size={15}/>{data ? humanDate(data.date) : "Sin datos"}</span></div>
+          <div className="page-head"><div><div className="eyebrow"><span className="eyebrow-line"/> QUANTLAB AI · EXPERIMENTO 001</div><h1>{tab === "dashboard" ? "Centro de operaciones" : tab === "trades" ? "Registro de operaciones" : tab === "lab" ? "Laboratorio de Estrategias" : tab === "agents" ? "Agentes de IA" : tab === "news" ? "Observatorio de noticias" : tab === "market" ? "Agente de mercado" : tab === "coordinator" ? "Centro Multiagente" : tab === "portfolios" ? "Centro de carteras virtuales" : tab === "performance" ? "Centro de rendimiento" : "Cómo decide el motor"}</h1><p>{tab === "trades" ? "Operaciones confirmadas de las carteras virtuales autónomas (virtual_operations) e historial legacy separado." : tab === "lab" ? "Backtesting reproducible con capital virtual · estrategias transparentes, sin IA entrenada." : tab === "agents" ? "Modelos locales, validación cronológica y simulaciones exclusivamente virtuales." : tab === "news" ? "Fuentes oficiales, trazabilidad temporal y análisis textual experimental." : tab === "market" ? "Condiciones estadísticas del universo observado, sin predicción de precios ni órdenes." : tab === "coordinator" ? "Alineación temporal y política conservadora de tres agentes, sin ejecutar operaciones." : tab === "portfolios" ? "Tres carteras separadas, persistentes y auditables, exclusivamente con capital virtual." : tab === "performance" ? "Métricas reproducibles desde los ledgers virtuales, evaluaciones prospectivas y backtests existentes." : `Simulación autónoma con $15 virtuales · ${data?.data_source === "HISTORICAL_CSV" ? "Precios históricos reales importados (no cotizaciones en vivo)." : "Datos sintéticos, no cotizaciones reales."}`}</p></div><span className="date-chip"><Clock3 size={15}/>{data ? humanDate(data.date) : "Sin datos"}</span></div>
           {error && <div className="alert"><Activity size={17}/>{error}<button onClick={() => void refresh()}>Reintentar</button></div>}
           {!data ? <div className="empty-loading"><span className="spinner"/> Esperando conexión al motor Python…</div> : <>
             {tab === "dashboard" && <>
@@ -308,9 +378,132 @@ export default function Dashboard() {
             {tab === "coordinator" && <MultiagentCoordinatorPanel api={API} />}
             {tab === "portfolios" && <VirtualPortfolioPanel api={API} />}
             {tab === "performance" && <PerformanceCenterPanel api={API} />}
-            {tab === "trades" && <div className="panel records-panel"><div className="panel-heading"><div><h2>Historial auditable</h2><p>Compras y ventas virtuales, precios y comisiones simuladas.</p></div><span className="dark-tag">{data.trades.length} registros visibles</span></div>{data.trades.length ? <div className="table-scroll"><table><thead><tr><th>Fecha</th><th>Activo</th><th>Acción</th><th>Cantidad</th><th>Precio</th><th>Comisión</th><th>Motivo</th></tr></thead><tbody>{data.trades.map((t) => <tr key={t.id}><td>{humanDate(t.date)}</td><td><strong>{t.symbol}</strong></td><td><SignalTag signal={t.side}/></td><td>{num(t.quantity, 4)}</td><td>{usd(t.price)}</td><td>{usd(t.fee)}</td><td>{t.reason}</td></tr>)}</tbody></table></div> : <div className="no-data padded">Aún no hay operaciones. El motor puede decidir esperar aunque esté funcionando.</div>}<div className="records-foot"><button className="btn btn-muted" onClick={() => setTab("dashboard")}><ArrowRight size={16}/> Volver al panel</button></div></div>}
+            {tab === "trades" && (() => {
+              const filteredVirtualOps = portfolioFilter === "ALL"
+                ? virtualOps
+                : virtualOps.filter((op) => op.portfolio_name === portfolioFilter);
+              const filterOptions: Array<{ key: "ALL" | "ML_ONLY" | "MULTIAGENT_PARTIAL" | "MULTIAGENT_STRICT"; label: string }> = [
+                { key: "ALL", label: `Todas (${virtualOps.length})` },
+                { key: "ML_ONLY", label: `ML_ONLY (${virtualOps.filter((op) => op.portfolio_name === "ML_ONLY").length})` },
+                { key: "MULTIAGENT_PARTIAL", label: `MULTIAGENT_PARTIAL (${virtualOps.filter((op) => op.portfolio_name === "MULTIAGENT_PARTIAL").length})` },
+                { key: "MULTIAGENT_STRICT", label: `MULTIAGENT_STRICT (${virtualOps.filter((op) => op.portfolio_name === "MULTIAGENT_STRICT").length})` },
+              ];
+              return <div className="coordinator-layout">
+                <section className="panel records-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2><Wallet size={19}/> Operaciones confirmadas · Carteras virtuales autónomas</h2>
+                      <p>Fills confirmados desde <code>virtual_operations</code> (<code>virtual-portfolios.sqlite3</code>), sin duplicar órdenes pendientes.</p>
+                    </div>
+                    <span className="dark-tag">{filteredVirtualOps.length} operaciones confirmadas</span>
+                  </div>
+                  <div className="coordinator-actions">
+                    {filterOptions.map((option) => (
+                      <button
+                        key={option.key}
+                        className={`btn ${portfolioFilter === option.key ? "btn-accent" : "btn-muted"}`}
+                        onClick={() => setPortfolioFilter(option.key)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                    <button className="btn btn-muted" disabled={virtualOpsLoading} onClick={() => void loadVirtualOps()}>
+                      <RefreshCcw size={15}/> Actualizar
+                    </button>
+                  </div>
+                  {virtualOpsError && <div className="alert"><Activity size={17}/>{virtualOpsError}</div>}
+                  {virtualOpsLoading && !virtualOps.length ? (
+                    <div className="empty-loading"><span className="spinner"/> Cargando operaciones confirmadas…</div>
+                  ) : filteredVirtualOps.length ? (
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Fecha</th>
+                            <th>Cartera</th>
+                            <th>Activo</th>
+                            <th>Acción</th>
+                            <th>Cantidad</th>
+                            <th>Precio ejecución</th>
+                            <th>Comisión</th>
+                            <th>Slippage</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredVirtualOps.map((op) => (
+                            <tr key={op.operation_id}>
+                              <td>{humanDate(op.session)}</td>
+                              <td><span className="chip outline">{op.portfolio_name}</span></td>
+                              <td><strong>{op.symbol}</strong></td>
+                              <td><SignalTag signal={op.side}/></td>
+                              <td>{op.quantity == null ? "n/d" : num(op.quantity, 4)}</td>
+                              <td>{op.execution_price == null ? "n/d" : usd(op.execution_price)}</td>
+                              <td>{op.fee == null ? "n/d" : usd(op.fee)}</td>
+                              <td>{op.slippage_cost == null ? "n/d" : usd(op.slippage_cost, 4)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="no-data padded">
+                      {portfolioFilter === "ALL"
+                        ? "Aún no hay operaciones confirmadas en las carteras virtuales autónomas."
+                        : `Sin operaciones confirmadas para la cartera ${portfolioFilter}.`}
+                    </div>
+                  )}
+                  <div className="records-foot">
+                    <div className="bot-controls">
+                      <button className="btn btn-muted" onClick={() => setTab("portfolios")}><Wallet size={16}/> Ir a Centro de carteras</button>
+                      <button className="btn btn-muted" onClick={() => setTab("dashboard")}><ArrowRight size={16}/> Volver al panel</button>
+                    </div>
+                  </div>
+                </section>
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2><History size={19}/> Historial legacy · Simulador v0.1 / v0.2</h2>
+                      <p>Operaciones del simulador manual clásico (<code>/api/state</code>), independientes del ledger de carteras virtuales autónomas.</p>
+                    </div>
+                    <span className="dark-tag">{data.trades.length} registros legacy</span>
+                  </div>
+                  {data.trades.length ? (
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Fecha</th>
+                            <th>Activo</th>
+                            <th>Acción</th>
+                            <th>Cantidad</th>
+                            <th>Precio</th>
+                            <th>Comisión</th>
+                            <th>Motivo</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.trades.map((t) => (
+                            <tr key={t.id}>
+                              <td>{humanDate(t.date)}</td>
+                              <td><strong>{t.symbol}</strong></td>
+                              <td><SignalTag signal={t.side}/></td>
+                              <td>{num(t.quantity, 4)}</td>
+                              <td>{usd(t.price)}</td>
+                              <td>{usd(t.fee)}</td>
+                              <td>{t.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="no-data">Sin operaciones en el simulador legacy v0.1/v0.2.</div>
+                  )}
+                </section>
+              </div>;
+            })()}
             {tab === "about" && <div className="about-grid"><div className="panel about-panel"><h2><Database size={21}/> Datos del experimento</h2><p>{data.data_source === "HISTORICAL_CSV" ? "Se usan precios de cierre históricos importados en CSV, sin información futura para las decisiones. No son precios en vivo ni representan precios de ejecución garantizados." : "Se generan precios sintéticos reproducibles para tres empresas inventadas. Las fechas son históricas solo para representar una secuencia temporal: no son cotizaciones reales."}</p><h2><Activity size={21}/> Reglas del agente</h2><p>El motor compara la media de los últimos cinco días contra la de dieciocho días. Compra si la primera supera la segunda en más de 1,4 %, y vende si cae más de 1,2 % por debajo. De otro modo espera. La decisión usa el cierre del día anterior y se simula su ejecución al cierre del siguiente día.</p><h2><ShieldCheck size={21}/> Riesgos y límites</h2><p>Máximo 35 % del patrimonio por compra, solo compras financiadas con saldo disponible, sin apalancamiento ni ventas en corto. Se simula una comisión de US$0,02 por orden y un deslizamiento del 0,05 %.</p><h2><Bot size={21}/> ¿Es una IA entrenada?</h2><p>Todavía no. Esta v0.2 es un motor determinista y explicable. Un siguiente paso sería conectar datos públicos verificables y evaluar modelos predictivos sin darles acceso a operaciones reales.</p></div><div className="panel reset-panel"><RefreshCcw size={24}/><h2>Repetir el experimento</h2><p>El reinicio borra las operaciones y decisiones guardadas para recuperar los US$15 virtuales iniciales.</p><button className="btn btn-muted" disabled={busy || auto} onClick={() => { if (window.confirm("¿Reiniciar todos los resultados de la simulación?")) void act("reset"); }}>Reiniciar simulación</button><span>Esta acción no afecta cuentas ni dinero real.</span></div></div>}
-            <div className="footer"><span><FlaskConical size={14}/> QuantLab AI · v0.8.1 · Solo educación y pruebas</span><span>{tab === "lab" || tab === "agents" || tab === "news" || tab === "market" || tab === "coordinator" || tab === "portfolios" || tab === "performance" ? "Investigación reproducible · Sin dinero real · Sin garantías" : data.data_source === "HISTORICAL_CSV" ? "Datos históricos · Sin dinero real · Sin garantías" : "Datos sintéticos · Sin dinero real · Sin garantías"}</span></div>
+            <div className="footer"><span><FlaskConical size={14}/> QuantLab AI · v0.8.2 · Solo educación y pruebas</span><span>{tab === "lab" || tab === "agents" || tab === "news" || tab === "market" || tab === "coordinator" || tab === "portfolios" || tab === "performance" ? "Investigación reproducible · Sin dinero real · Sin garantías" : data.data_source === "HISTORICAL_CSV" ? "Datos históricos · Sin dinero real · Sin garantías" : "Datos sintéticos · Sin dinero real · Sin garantías"}</span></div>
           </>}
         </div>
       </main>

@@ -1,4 +1,4 @@
-# QuantLab AI — v0.8.1 (simulador educativo)
+# QuantLab AI — v0.8.2 (simulador educativo)
 
 **Solo dinero virtual.** Proyecto Next.js/TypeScript + FastAPI/Python + SQLite.
 La v0.2 permite reproducir la v0.1 con datos sintéticos o efectuar un backtest
