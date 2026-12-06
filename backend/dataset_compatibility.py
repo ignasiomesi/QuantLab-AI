@@ -169,6 +169,10 @@ def supervised_training_evidence(dataset: TemporalDataset, metadata: Mapping[str
         sell_threshold=sell_threshold,
     )
     selected = [sample for sample in samples if sample.date <= end_date and sample.target_date <= end_date]
+    training_meta = metadata.get("training") if isinstance(metadata.get("training"), Mapping) else {}
+    window_sessions = training_meta.get("training_window_sessions")
+    if isinstance(window_sessions, int) and window_sessions > 0 and len(selected) > window_sessions:
+        selected = selected[-window_sessions:]
     records = [_sample_record(sample) for sample in selected]
     counts = Counter(str(sample.target_label) for sample in selected)
     class_counts = {label: counts.get(label, 0) for label in ("BUY", "SELL", "HOLD")}

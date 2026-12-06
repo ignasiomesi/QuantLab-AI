@@ -125,6 +125,28 @@ def test_risk_policy_blocks_invalid_virtual_orders():
     assert low_conf_agnostic_sell.action == "HOLD"
 
 
+def test_train_model_with_rolling_window_is_compatible(tmp_path, monkeypatch):
+    import joblib
+    from dataset_compatibility import check_logistic_compatibility
+    from ml_store import artifact_path
+
+    dataset = ml_fixture()
+    monkeypatch.setattr(ml_agent, "load_temporal_dataset", lambda: dataset)
+    monkeypatch.setenv("QUANTLAB_MODEL_DIR", str(tmp_path / "models"))
+    metadata = train_model(symbol="AAPL", training_window_sessions=30)
+    assert metadata["training"]["rows"] == 30
+    assert metadata["training"]["training_window_sessions"] == 30
+    loaded_meta, model = load_model(metadata["model_id"])
+    payload = joblib.load(artifact_path(metadata["model_id"]))
+    compat = check_logistic_compatibility(
+        metadata=loaded_meta,
+        model=model,
+        payload=payload,
+        inference_dataset=dataset,
+    )
+    assert compat["compatible"] is True
+
+
 def test_features_reject_missing_market_observation():
     dataset = ml_fixture()
     broken_rows = [dict(row) for row in dataset.rows]

@@ -184,6 +184,8 @@ def train_model(
     buy_threshold: float = DEFAULT_BUY_THRESHOLD,
     sell_threshold: float = DEFAULT_SELL_THRESHOLD,
     c_value: float = DEFAULT_C,
+    class_weight: str | Mapping[str, float] | None = None,
+    training_window_sessions: int | None = None,
 ) -> dict[str, Any]:
     """Train and persist a model using only the development period."""
 
@@ -194,6 +196,8 @@ def train_model(
         buy_threshold=buy_threshold,
         sell_threshold=sell_threshold,
         c_value=c_value,
+        class_weight=class_weight,
+        training_window_sessions=training_window_sessions,
     )
     training_evidence = supervised_training_evidence(dataset, metadata)
     metadata["compatibility"] = {
